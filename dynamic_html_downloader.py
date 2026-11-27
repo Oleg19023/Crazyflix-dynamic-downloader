@@ -458,7 +458,6 @@ async def run_html_downloader():
             
         browser = await p.chromium.launch(**browser_opts)
         
-        # --- ВАЖНЕЙШЕЕ ОБНОВЛЕНИЕ: СОЗДАЕМ ЕДИНУЮ СЕССИЮ ДЛЯ ВСЕХ ФИЛЬМОВ ---
         proxy_config = None
         if CONFIG["use_proxy"] and proxies:
             if not CURRENT_ACTIVE_PROXY: CURRENT_ACTIVE_PROXY = random.choice(proxies)
@@ -474,8 +473,28 @@ async def run_html_downloader():
         to_do, loop_cnt = urls, 1
         
         while to_do and not STOP_PROCESS:
-            tasks = [download_html_task(context, u, sem) for u in to_do]
-            res = await tqdm.gather(*tasks, desc=f"Круг {loop_cnt}")
+            res = []
+            queue = asyncio.Queue()
+            for u in to_do:
+                queue.put_nowait(u)
+
+            async def worker(pbar):
+                while not STOP_PROCESS:
+                    try:
+                        u = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    try:
+                        r = await download_html_task(context, u, sem)
+                        res.append(r)
+                    finally:
+                        pbar.update(1)
+                        queue.task_done()
+
+            with tqdm(total=len(to_do), desc=f"Круг {loop_cnt}") as pbar:
+                workers = [asyncio.create_task(worker(pbar)) for _ in range(MAX_CONCURRENT_TASKS)]
+                await asyncio.gather(*workers)
+
             if STOP_PROCESS: break
             failed = [u for u, s in res if not s]
             
